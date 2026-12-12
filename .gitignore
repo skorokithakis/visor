@@ -48,3 +48,5 @@ memory/
 
 # Editor build output (the Kotlin and Java extensions compile into bin/)
 bin/
+
+.tickets/
