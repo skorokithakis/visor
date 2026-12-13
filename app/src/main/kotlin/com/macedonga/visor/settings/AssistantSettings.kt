@@ -84,6 +84,7 @@ class AssistantViewModel @Inject constructor(
     val settings: GlassesSettings,
     val hub: McpHub,
     val chatGpt: ChatGptPlan,
+    val whitelist: CallWhitelist,
 ) : ViewModel()
 
 /** What came of asking the provider for its models, which is also the test of the key. */
@@ -231,6 +232,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
     }
     val noSearch by model.store.noSearch.collectAsStateWithLifecycle()
     val noAudio by model.store.noAudio.collectAsStateWithLifecycle()
+    val whitelist by model.whitelist.names.collectAsStateWithLifecycle()
 
     var trial by remember { mutableStateOf("") }
     var trialError by remember { mutableStateOf<Throwable?>(null) }
@@ -497,6 +499,14 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                     } else null,
                     { VisorToggleRow(model.toggles.byId("quiet_actions")!!) },
                     { VisorToggleRow(model.toggles.byId("confirm_on_display")!!) },
+                    {
+                        ValueRow(
+                            stringResource(R.string.call_whitelist),
+                            whitelist.joinToString(", ").ifEmpty { stringResource(R.string.call_whitelist_none) },
+                            sub = stringResource(R.string.call_whitelist_sub),
+                            onClick = { sheet = "whitelist" },
+                        )
+                    },
                     { VisorToggleRow(model.toggles.byId("cards_on_display")!!) },
                     {
                         PillsRow(
@@ -601,6 +611,12 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
         "instructions" -> TextSheet(
             stringResource(R.string.ai_instructions), config.instructions, onSave = { text -> model.store.update { it.copy(instructions = text) } },
             onDismiss = { sheet = null }, singleLine = false,
+        )
+        "whitelist" -> TextSheet(
+            stringResource(R.string.call_whitelist), whitelist.joinToString("\n"),
+            onSave = model.whitelist::set,
+            onDismiss = { sheet = null }, sub = stringResource(R.string.call_whitelist_sub),
+            hint = stringResource(R.string.call_whitelist_hint), singleLine = false,
         )
         "speech" -> ChoiceSheet(
             stringResource(R.string.ai_speech_language),

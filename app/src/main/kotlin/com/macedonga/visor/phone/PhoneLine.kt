@@ -22,13 +22,14 @@ import android.text.format.DateUtils
 import android.telecom.TelecomManager
 import androidx.core.text.util.LocalePreferences
 import androidx.core.text.util.LocalePreferences.TemperatureUnit
-import com.macedonga.visor.connection.PhoneCallControl
 import com.macedonga.visor.connection.PhoneMessages
 import com.macedonga.visor.connection.PhonePosition
 import com.macedonga.visor.core.assistant.Handset
 import com.macedonga.visor.R
 import com.macedonga.visor.core.assistant.HandsetDone
+import com.macedonga.visor.core.assistant.phoneNumber
 import com.macedonga.visor.log.EventLog
+import com.macedonga.visor.settings.CallWhitelist
 import com.macedonga.visor.ui.allows
 import com.macedonga.visor.ui.temperatureWords
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -52,32 +53,61 @@ import kotlinx.coroutines.withTimeoutOrNull
 class PhoneLine @Inject constructor(
     @ApplicationContext private val context: Context,
     private val contacts: ContactFinder,
-    private val calls: PhoneCallControl,
     private val messages: PhoneMessages,
     private val ringer: PhoneRinger,
     private val position: PhonePosition,
     private val log: EventLog,
     private val confirm: DisplayConfirm,
     private val cards: DisplayCards,
+    private val whitelist: CallWhitelist,
+    private val prompt: CallPrompt,
 ) : Handset {
 
-    override suspend fun call(who: String, kind: String, whatsApp: Boolean): HandsetDone = withContext(Dispatchers.IO) {
-        if (!whatsApp && !context.allows(Manifest.permission.CALL_PHONE)) {
-            return@withContext HandsetDone(
-                "Visor may not place calls. Tell the wearer to allow Place and answer calls in Visor, Settings > Phone access.", failed = true,
-            )
-        }
-        if (inCall()) return@withContext HandsetDone("A call is already under way on the phone.", failed = true)
-        val number = when (val pick = contacts.pick(who, kind)) {
+    override suspend fun callContact(name: String, kind: String, whatsApp: Boolean): HandsetDone = withContext(Dispatchers.IO) {
+        callNotAllowed(whatsApp)?.let { return@withContext it }
+        val number = when (val pick = contacts.pick(name, kind)) {
             is Pick.Not -> return@withContext HandsetDone(pick.text, failed = !pick.ask, asked = pick.ask)
             is Pick.One -> pick.number
         }
-        confirm.ask(context.getString(R.string.confirm_call_title, number.name.ifEmpty { number.number }), number.number,
-            context.getString(R.string.confirm_call), number.name)?.let { return@withContext it }
-        val why = if (whatsApp) calls.whatsAppCall(number.number) else calls.call(number.number)
-        log.add("Phone: ${if (why == null) "calling" else "could not call"} ${number.label}${if (whatsApp) " on WhatsApp" else ""}${why?.let { ": $it" }.orEmpty()}")
-        if (why != null) HandsetDone("The call to ${number.label} did not start: $why.", failed = true, subject = number.name)
-        else HandsetDone("Calling ${number.label}${if (whatsApp) " on WhatsApp" else ""}. Say only that, in a few words.", subject = number.name)
+        // Resolved here, on IO, so that the Display card and the notification only have a row to carry.
+        val row = if (whatsApp) {
+            prompt.whatsAppRow(number.number) ?: return@withContext HandsetDone(
+                "There is no WhatsApp call for ${number.label} on the phone, so nothing was called. " +
+                    "Ask the wearer whether to call on the phone instead.",
+                failed = true,
+            )
+        } else {
+            null
+        }
+        if (inCall()) return@withContext HandsetDone("A call is already under way on the phone.", failed = true)
+        // A contact the wearer allowed goes at once, even with calls and texts set to confirm on the Display.
+        if (number.name in whitelist.names.value) return@withContext called(number, whatsApp, row)
+        // A name of several lines cannot be written to the whitelist, so Always allow would do nothing there.
+        val always = number.name.isNotBlank() && '\n' !in number.name && '\r' !in number.name
+        val title = context.getString(R.string.confirm_call_title, number.name.ifEmpty { number.number })
+        val detail = callDetail(number, whatsApp)
+        if (confirm.hasDisplay) {
+            return@withContext when (val answer = confirm.askCall(title, detail, always, number.name)) {
+                CallAnswer.Go -> called(number, whatsApp, row)
+                CallAnswer.Always -> called(number, whatsApp, row, always = true)
+                is CallAnswer.Refused -> answer.done
+            }
+        }
+        prompt.show(number, whatsApp, row, always, title, detail)?.let { why ->
+            return@withContext HandsetDone("The call to ${number.label} needs a tap on the phone, but $why. Nothing was called.", failed = true)
+        }
+        log.add("Phone: waiting for a tap on the phone to call ${number.name.ifEmpty { "a contact" }}${if (whatsApp) " on WhatsApp" else ""}")
+        // Not a done call, so the diary records none and the turn is never quiet: the wearer must hear how to confirm it.
+        HandsetDone(
+            "The call to ${number.label}${if (whatsApp) " on WhatsApp" else ""} waits for a tap on the phone. Tell the wearer to " +
+                "confirm the call on the phone, and say only that.",
+            failed = true, subject = number.name,
+        )
+    }
+
+    override suspend fun callNumber(number: String, whatsApp: Boolean): HandsetDone = withContext(Dispatchers.IO) {
+        callNotAllowed(whatsApp)?.let { return@withContext it }
+        dial(ContactNumber(0, number, number, "", false), whatsApp, row = null)
     }
 
     override suspend fun text(who: String, kind: String, message: String): HandsetDone = withContext(Dispatchers.IO) {
@@ -86,7 +116,7 @@ class PhoneLine @Inject constructor(
                 "Visor may not send texts. Tell the wearer to allow Text messages in Visor, Settings > Phone access.", failed = true,
             )
         }
-        val number = when (val pick = contacts.pick(who, kind)) {
+        val number = when (val pick = textTarget(who, kind)) {
             is Pick.Not -> return@withContext HandsetDone(pick.text, failed = !pick.ask, asked = pick.ask)
             is Pick.One -> pick.number
         }
@@ -96,6 +126,42 @@ class PhoneLine @Inject constructor(
         log.add("Phone: ${if (why == null) "texted" else "could not text"} ${number.label}${why?.let { ": $it" }.orEmpty()}")
         if (why != null) HandsetDone("The text to ${number.label} did not go: $why.", failed = true, subject = number.name)
         else HandsetDone("Sent to ${number.label}: \"$message\".", subject = number.name)
+    }
+
+    /** Null when a call may go; else what the model is told about the permission the phone is missing. */
+    private fun callNotAllowed(whatsApp: Boolean): HandsetDone? =
+        if (whatsApp || context.allows(Manifest.permission.CALL_PHONE)) null
+        else HandsetDone(
+            "Visor may not place calls. Tell the wearer to allow Place and answer calls in Visor, Settings > Phone access.", failed = true,
+        )
+
+    /** Places the call to [number] after the Display's confirm, when it is on, and says what came of it. */
+    private suspend fun dial(number: ContactNumber, whatsApp: Boolean, row: Long?): HandsetDone {
+        if (inCall()) return HandsetDone("A call is already under way on the phone.", failed = true)
+        confirm.ask(
+            context.getString(R.string.confirm_call_title, number.name.ifEmpty { number.number }), number.number,
+            context.getString(R.string.confirm_call), number.name,
+        )?.let { return it }
+        return called(number, whatsApp, row)
+    }
+
+    /** Calls [number], writing the contact down first when the wearer said [always], and says what came of it. */
+    private fun called(number: ContactNumber, whatsApp: Boolean, row: Long? = null, always: Boolean = false): HandsetDone {
+        val why = prompt.place(number.name, number.number, whatsApp, row, always)
+        if (why != null) return HandsetDone("The call to ${number.label} did not start: $why.", failed = true, subject = number.name)
+        return HandsetDone("Calling ${number.label}${if (whatsApp) " on WhatsApp" else ""}. Say only that, in a few words.", subject = number.name)
+    }
+
+    /** How the card and the notification show the call to [number]: the kind of number and the number, and WhatsApp when it is one. */
+    private fun callDetail(number: ContactNumber, whatsApp: Boolean): String {
+        val detail = "${number.kind}, ${number.number}"
+        return if (whatsApp) context.getString(R.string.confirm_call_whatsapp, detail) else detail
+    }
+
+    /** The number a text goes to: the number itself when the wearer said one, else the contact their name names. */
+    private suspend fun textTarget(to: String, kind: String): Pick {
+        val number = phoneNumber(to) ?: return contacts.pick(to, kind)
+        return Pick.One(ContactNumber(0, to, number, "", false))
     }
 
     override suspend fun recentCalls(count: Int, missed: Boolean): HandsetDone = withContext(Dispatchers.IO) {
