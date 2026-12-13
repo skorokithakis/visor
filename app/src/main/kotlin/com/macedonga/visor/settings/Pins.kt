@@ -140,6 +140,37 @@ class ConfirmOnDisplay @Inject constructor(@ApplicationContext context: Context)
     }
 }
 
+/** The contact names call_contact calls without asking first; exact and case-sensitive. Texts are not covered. */
+@Singleton
+class CallWhitelist @Inject constructor(@ApplicationContext context: Context) {
+    private val prefs = context.getSharedPreferences("call_whitelist", Context.MODE_PRIVATE)
+    private val _names = MutableStateFlow(namesIn(prefs.getString(KEY, null).orEmpty()))
+
+    /** The names as the sheet holds them: one per line, trimmed, in the order they were written. */
+    val names: StateFlow<List<String>> = _names.asStateFlow()
+
+    /** Replaces the list with the sheet's text. */
+    fun set(text: String) = save(namesIn(text))
+
+    /** Adds one name, as Always allow does. A line break in it would read as two names. */
+    fun add(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty() || '\n' in clean || '\r' in clean || clean in _names.value) return
+        save(_names.value + clean)
+    }
+
+    private fun save(names: List<String>) {
+        _names.value = names
+        prefs.edit().putString(KEY, names.joinToString("\n")).apply()
+    }
+
+    private companion object {
+        const val KEY = "names"
+
+        fun namesIn(text: String): List<String> = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    }
+}
+
 /** Whether the Display shows the calendar and the weather as cards when the assistant reads them (#106). */
 @Singleton
 class CardsOnDisplay @Inject constructor(@ApplicationContext context: Context) {

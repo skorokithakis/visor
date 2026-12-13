@@ -33,6 +33,7 @@ import com.macedonga.visor.core.assistant.Assistant
 import com.macedonga.visor.core.assistant.Hearing
 import com.macedonga.visor.core.assistant.HearingMode
 import com.macedonga.visor.core.assistant.MediaControl
+import com.macedonga.visor.core.assistant.phoneNumber
 import com.macedonga.visor.core.assistant.mcp.AuthKind
 import com.macedonga.visor.core.assistant.mcp.McpHub
 import com.macedonga.visor.core.assistant.mcp.McpServer
@@ -744,14 +745,15 @@ class DebugReceiver : BroadcastReceiver() {
                 classicBond.start(if (action == "CLASSIC_REBOND") ClassicBond.Action.REBOND else ClassicBond.Action.UNDO)
                 "started; LOG for the steps"
             }
-            // The assistant's phone tools, without the model: --es do call|text|calls|ring|unring|location|status|calendar|weather|chats,
-            // with --es who --es kind --ez whatsapp, --es text, --ei count --ez missed, --ei from --ei days, --es place. chats gives only
-            // each conversation's app, size and reply; --ez full true adds the words.
+            // The assistant's phone tools, without the model: --es do call|dial|text|calls|ring|unring|location|status|calendar|weather|chats,
+            // with --es who --es kind --ez whatsapp, --es text, --ei count --ez missed, --ei from --ei days, --es place. call goes by
+            // contact, dial by number. chats gives only each conversation's app, size and reply; --ez full true adds the words.
             "HANDSET" -> answerLater {
                 val who = intent.getStringExtra("who").orEmpty()
                 val kind = intent.getStringExtra("kind").orEmpty()
                 when (intent.getStringExtra("do")) {
-                    "call" -> line.call(who, kind, intent.getBooleanExtra("whatsapp", false)).toString()
+                    "call" -> line.callContact(who, kind, intent.getBooleanExtra("whatsapp", false)).toString()
+                    "dial" -> phoneNumber(who)?.let { line.callNumber(it, intent.getBooleanExtra("whatsapp", false)) }?.toString() ?: "not a number"
                     "text" -> line.text(who, kind, intent.getStringExtra("text").orEmpty()).toString()
                     "calls" -> line.recentCalls(intent.getIntExtra("count", 5), intent.getBooleanExtra("missed", false)).toString()
                     "ring" -> line.findPhone(false).toString()

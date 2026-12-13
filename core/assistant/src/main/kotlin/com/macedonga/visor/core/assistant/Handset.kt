@@ -17,12 +17,15 @@ import org.json.JSONObject
  */
 interface Handset {
     /**
-     * Calls [who]: a contact's name, with [kind] (mobile, home, work) when the wearer said it, or a number; on WhatsApp
-     * when [whatsApp].
+     * Calls the contact [name] names, among its [kind] numbers (mobile, home, work) when the wearer said [kind]; on
+     * WhatsApp when [whatsApp]. Its answer holds the contact's name and the kind of number, never the number itself.
      */
-    suspend fun call(who: String, kind: String, whatsApp: Boolean): HandsetDone
+    suspend fun callContact(name: String, kind: String, whatsApp: Boolean): HandsetDone
 
-    /** Texts [message] to [who], named as for [call]. */
+    /** Calls [number], a number and nothing else; on WhatsApp when [whatsApp]. */
+    suspend fun callNumber(number: String, whatsApp: Boolean): HandsetDone
+
+    /** Texts [message] to [who]: a contact's name with [kind] as for [callContact], or a number said as it is. */
     suspend fun text(who: String, kind: String, message: String): HandsetDone
 
     /** The last [count] calls in the phone's call log, newest first; only missed ones when [missed]. */
@@ -46,29 +49,50 @@ interface Handset {
 
 /**
  * What a phone action did: the words the model reads, whether it failed, and whom it was for, for the diary. [asked]:
- * nothing was done, the wearer has to choose first.
+ * nothing was done, because the wearer has to choose or chose not to, so the diary has no completed action to show.
  */
 data class HandsetDone(val text: String, val failed: Boolean = false, val subject: String = "", val asked: Boolean = false)
+
+/**
+ * [said] as a number to dial, or null when it is a name: three digits or more, with only the punctuation a number takes.
+ * call_number takes numbers only and send_text takes either, so the rule lives beside the tools that receive them.
+ */
+fun phoneNumber(said: String): String? {
+    val trimmed = said.trim()
+    if (trimmed.count { it.isDigit() } < 3 || !trimmed.all { it.isDigit() || it in "+ -()./" }) return null
+    return trimmed.filter { it.isDigit() || it == '+' }
+}
 
 /** [Handset] and the phone's notifications ([messaging]) as tools for the model. */
 internal class HandsetTools(private val handset: Handset, private val messaging: () -> Messaging?) {
 
-    val prompt = " On the phone you can also call a contact or a number with call, at once when the wearer asks, and send a " +
-        "text message with send_text. messages reads the chats in the phone's notifications and reply_message answers one. " +
-        "recent_calls says who called, find_phone rings the phone, location says where the wearer is, phone_status gives " +
-        "the phone's battery and sound mode, calendar reads the wearer's events, weather gives the weather here or in a " +
-        "place the wearer names."
+    val prompt = " On the phone you can also call a contact by name with call_contact, or a number with call_number, at " +
+        "once when the wearer asks, and send a text message with send_text. messages reads the chats in the phone's " +
+        "notifications and reply_message answers one. recent_calls says who called, find_phone rings the phone, location " +
+        "says where the wearer is, phone_status gives the phone's battery and sound mode, calendar reads the wearer's " +
+        "events, weather gives the weather here or in a place the wearer names."
 
     val tools: List<Triple<String, String, JSONObject>> = listOf(
         Triple(
-            "call",
-            "Call a contact or a number from the wearer's phone. When several contacts or numbers match, the result lists them: " +
-                "ask the wearer which, then call again. Never say a call started unless this tool says so.",
+            "call_contact",
+            "Call a contact from the wearer's phone by name, found in their Contacts. When several contacts match, the " +
+                "result lists their names: ask the wearer which, then call again with the full name. Never say a call " +
+                "started unless this tool says so.",
             schema(
-                "who" to text("The contact's name as the wearer said it, or a number the wearer said or a search gave."),
+                "name" to text("The contact's name as the wearer said it, or as their Contacts saves it."),
                 "kind" to text("The number's kind, only when the wearer said it.", "mobile", "home", "work", "other"),
                 "app" to text("whatsapp only when the wearer asked for a WhatsApp call.", "phone", "whatsapp"),
-                required = listOf("who"),
+                required = listOf("name"),
+            ),
+        ),
+        Triple(
+            "call_number",
+            "Call a phone number from the wearer's phone. Give the number only, with the country code when the wearer " +
+                "said one; for a contact's name use call_contact. Never say a call started unless this tool says so.",
+            schema(
+                "number" to text("The number the wearer said, or one the call log gave."),
+                "app" to text("whatsapp only when the wearer asked for a WhatsApp call.", "phone", "whatsapp"),
+                required = listOf("number"),
             ),
         ),
         Triple(
@@ -143,10 +167,19 @@ internal class HandsetTools(private val handset: Handset, private val messaging:
 
     /** Runs [name] when it is one of these tools: what the model is told, and the diary's line for it. Null for another tool. */
     suspend fun run(name: String, input: JSONObject): Pair<ToolResult, ToolAction?>? = when (name) {
-        "call" -> {
-            val who = input.optString("who").trim()
-            if (who.isEmpty()) ToolResult("no one to call", true) to null
-            else acted(handset.call(who, input.optString("kind").trim(), input.optString("app").trim().equals("whatsapp", true)), "Call", "call", who)
+        "call_contact" -> {
+            val contact = input.optString("name").trim()
+            if (contact.isEmpty()) ToolResult("no one to call", true) to null
+            else acted(
+                handset.callContact(contact, input.optString("kind").trim(), whatsApp(input)),
+                "Call", "call_contact", UNNAMED_CONTACT,
+            )
+        }
+        "call_number" -> {
+            val said = input.optString("number").trim()
+            val number = phoneNumber(said)
+            if (number == null) ToolResult(NOT_A_NUMBER, true) to null
+            else acted(handset.callNumber(number, whatsApp(input)), "Call", "call_number", said)
         }
         "send_text" -> {
             val to = input.optString("to").trim()
@@ -223,6 +256,9 @@ internal class HandsetTools(private val handset: Handset, private val messaging:
             chat.lines.any { plain(it.sender).contains(w) }
     }
 
+    /** True when the model asked for a WhatsApp call rather than the phone's own. */
+    private fun whatsApp(input: JSONObject): Boolean = input.optString("app").trim().equals("whatsapp", true)
+
     /** The result, and the diary's line "[what] · whom" for an action that went or failed; none when the wearer has to choose. */
     private fun acted(done: HandsetDone, what: String, kind: String, asked: String): Pair<ToolResult, ToolAction?> {
         if (done.asked) return ToolResult(done.text, false) to null
@@ -233,6 +269,11 @@ internal class HandsetTools(private val handset: Handset, private val messaging:
     private companion object {
         const val NO_LISTENER = "Visor cannot see the phone's notifications. Tell the wearer to allow Notification access in Visor, " +
             "Settings > Phone access."
+        const val NOT_A_NUMBER = "call_number takes a number only, so nothing went. Use call_contact for a contact's name, " +
+            "or say the number in full."
+        // The diary's note on a call_contact goes back to the model in the next turn, so it never repeats what the model
+        // said: that may have been a number.
+        const val UNNAMED_CONTACT = "a contact"
 
         fun plain(s: String) = Normalizer.normalize(s.trim(), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").lowercase()
 

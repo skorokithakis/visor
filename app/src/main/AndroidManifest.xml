@@ -224,6 +224,16 @@
             </intent-filter>
         </receiver>
 
+        <!-- A call prompt's buttons: no screen, the tap calls the number it carries without looking the contact up
+             again. An activity, since Android 12 refuses a notification action that starts one through a receiver. -->
+        <activity
+            android:name=".phone.CallPromptActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Bound by the system when the associated glasses appear, and starts the connection from the background. -->
         <service
             android:name=".connection.GlassesPresence"

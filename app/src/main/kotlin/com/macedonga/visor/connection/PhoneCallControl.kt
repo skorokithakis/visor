@@ -26,6 +26,8 @@ import com.macedonga.visor.ui.allows
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * svc70 call control, beside the texts: OUTGOING_CALL_REQUEST (4) by OUTGOING_CALL_RESPONSE (10) {1 request id,
@@ -93,6 +95,18 @@ class PhoneCallControl @Inject constructor(
     /** A WhatsApp call to the contact that owns [number]: null when it started, else why not. */
     fun whatsAppCall(number: String): String? = startWhatsApp(number).second
 
+    /** The WhatsApp call at [row], which a prompt resolved before it asked: null when it started, else why not. */
+    fun whatsAppRowCall(row: Long): String? = startWhatsApp(row).second
+
+    /**
+     * The WhatsApp call data row of the contact that owns [number], resolved here so that a prompt can carry it and a tap
+     * has no Contacts lookup to make. Null when the wearer allows no contacts, or has no such row.
+     */
+    suspend fun whatsAppRow(number: String): Long? {
+        if (!context.allows(Manifest.permission.READ_CONTACTS)) return null
+        return withContext(Dispatchers.IO) { dataRow(number) }
+    }
+
     /** Telecom takes the call; the call itself rides HFP to the glasses. */
     @SuppressLint("MissingPermission") // checked with allows(), and a refusal is caught
     private fun placeCall(number: String): Pair<Long, String?> {
@@ -104,7 +118,8 @@ class PhoneCallControl @Inject constructor(
             telecom.placeCall(Uri.fromParts("tel", number, null), extras)
             RESULT_OK to null
         } catch (e: Exception) {
-            RESULT_UNKNOWN to (e.message ?: e.toString())
+            // Never e.message: an exception about a URI carries the number, which neither the model nor the log may hold.
+            RESULT_UNKNOWN to refused(e)
         }
     }
 
@@ -127,32 +142,60 @@ class PhoneCallControl @Inject constructor(
     /** Android has no call API for WhatsApp, so this opens the contact's WhatsApp call row, which starts the call. */
     private fun startWhatsApp(number: String): Pair<Long, String?> {
         if (!context.allows(Manifest.permission.READ_CONTACTS)) return ERROR_PERMISSION to "Contacts permission is not allowed in Visor"
+        val row = dataRow(number) ?: return RESULT_UNKNOWN to "No WhatsApp call for this number"
+        return startWhatsApp(row)
+    }
+
+    /** The WhatsApp call row [row], opened in WhatsApp: null when it started, else why not. */
+    private fun startWhatsApp(row: Long): Pair<Long, String?> {
         if (!mayOpenApps(context)) return RESULT_UNKNOWN to "Visor cannot open WhatsApp from the background"
-        val row = whatsAppRow(number) ?: return RESULT_UNKNOWN to "No WhatsApp call for this number"
         val intent = Intent(Intent.ACTION_VIEW, ContentUris.withAppendedId(ContactsContract.Data.CONTENT_URI, row)).setPackage(WHATSAPP_PACKAGE)
         return try {
             context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             RESULT_OK to null
         } catch (e: Exception) {
-            RESULT_UNKNOWN to (e.message ?: e.toString())
+            RESULT_UNKNOWN to refused(e)
         }
     }
 
-    /** The data row holding the WhatsApp call of the contact that owns [number]. */
-    private fun whatsAppRow(number: String): Long? {
+    /** What the model and the log are told about [e], a refusal of the phone's: its kind, never its words, which may hold the number. */
+    private fun refused(e: Exception): String = "the phone refused the call (${e.javaClass.simpleName})"
+
+    /**
+     * The WhatsApp call row of [number] itself, not the first of the contact's: a contact may have several WhatsApp
+     * numbers. WhatsApp keeps the JID ("306911234567@s.whatsapp.net") in DATA1 and the number again in DATA3, so the
+     * row is the one whose columns end in the same nine digits. A lone row is this number's whatever the columns say;
+     * with several and no match, the number is not known well enough to call.
+     */
+    private fun dataRow(number: String): Long? {
         if (number.isBlank()) return null
         val contact = context.contentResolver.query(
             Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number)),
             arrayOf(ContactsContract.PhoneLookup._ID), null, null, null,
         )?.use { if (it.moveToFirst()) it.getLong(0) else null } ?: return null
-        return context.contentResolver.query(
+        val rows = context.contentResolver.query(
             ContactsContract.Data.CONTENT_URI,
-            arrayOf(ContactsContract.Data._ID),
+            arrayOf(ContactsContract.Data._ID, ContactsContract.Data.DATA1, ContactsContract.Data.DATA3),
             "${ContactsContract.Data.CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
             arrayOf(contact.toString(), WHATSAPP_CALL),
             null,
-        )?.use { if (it.moveToFirst()) it.getLong(0) else null }
+        )?.use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(WhatsAppRow(cursor.getLong(0), cursor.getString(1).orEmpty(), cursor.getString(2).orEmpty()))
+                }
+            }
+        }.orEmpty()
+        val wanted = digits(number)
+        val matching = rows.filter { wanted.isNotEmpty() && (digits(it.jid) == wanted || digits(it.label) == wanted) }
+        return matching.firstOrNull()?.id ?: rows.singleOrNull()?.id
     }
+
+    /** One of a contact's WhatsApp call rows: its [id], and the two columns that may hold its number. */
+    private class WhatsAppRow(val id: Long, val jid: String, val label: String)
+
+    /** The last nine digits of [s], as a number is compared once a country code or a format changes the rest. */
+    private fun digits(s: String): String = s.filter { it.isDigit() }.takeLast(9)
 
     /** AnswerIncomingCallRequest {1 provider, 2 request id, 3 call id}: the ringing cellular call is taken. */
     @Suppress("DEPRECATION")

@@ -34,6 +34,7 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -150,8 +151,11 @@ class PhoneMessages @Inject constructor(
             body += Wire.fieldVarint(3, threads.maxOfOrNull { it.date } ?: 0)
             answer(mux, reply, MT_LOAD_THREADS, body, request.varint(5) != 0L)
             requests.finish(id, "${threads.size} threads", failed = false, bytes = body.size.toLong())
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            requests.finish(id, "failed: ${e.message}", failed = true)
+            // The kind of failure only: what an exception says may hold a number or a message.
+            requests.finish(id, "failed: ${e.javaClass.simpleName}", failed = true)
         }
     }
 
@@ -186,8 +190,10 @@ class PhoneMessages @Inject constructor(
             body += Wire.fieldVarint(5, RESPONSE_FILE_BUS) + Wire.fieldString(7, thread?.toString() ?: key.ifEmpty { "0" })
             answer(mux, reply, MT_LOAD_MESSAGES, body, chunked)
             requests.finish(id, "${rows.size} messages", failed = false, bytes = body.size.toLong())
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            requests.finish(id, "failed: ${e.message}", failed = true)
+            requests.finish(id, "failed: ${e.javaClass.simpleName}", failed = true)
         }
     }
 
@@ -234,7 +240,8 @@ class PhoneMessages @Inject constructor(
     suspend fun text(number: String, text: String): String? {
         val thread = runCatching { Telephony.Threads.getOrCreateThreadId(context, number).toString() }.getOrNull()
         val viaApp = thread != null && replies.has(thread)
-        val id = requests.start("${if (viaApp) "messages" else "sms"}://send/$number", RequestSource.SMS)
+        // The request log holds no destination: the number is the wearer's and stays out of every log.
+        val id = requests.start("${if (viaApp) "messages" else "sms"}://send", RequestSource.SMS)
         val error = when {
             viaApp -> replies.reply(context, thread, text)
             !context.allows(Manifest.permission.SEND_SMS) -> "SMS not allowed in Visor"
@@ -274,8 +281,11 @@ class PhoneMessages @Inject constructor(
             if (parts.size == 1) sms.sendTextMessage(to, null, text, sent[0], null) else sms.sendMultipartTextMessage(to, null, parts, sent, null)
             val why = withTimeoutOrNull(SEND_TIMEOUT_MS) { outcome(results, parts.size, text, since) } ?: return "No answer from the phone's radio"
             return why.ifEmpty { null }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            return e.message ?: e.toString()
+            // The kind of failure only: an exception about a destination may name it.
+            return "the phone refused the text (${e.javaClass.simpleName})"
         } finally {
             context.unregisterReceiver(receiver)
         }
