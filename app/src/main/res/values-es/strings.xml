@@ -10,6 +10,7 @@
     <string name="connect_first">Conecta primero las gafas</string>
     <string name="bluetooth_off">El Bluetooth está desactivado</string>
     <string name="connection_channel_name">Conexión</string>
+    <string name="quit">Salir</string>
     <string name="connection_key_refused">Clave rechazada</string>
     <string name="mood_absent">Aún no hay gafas</string>
     <string name="mood_far">Fuera de alcance</string>

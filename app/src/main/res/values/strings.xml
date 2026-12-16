@@ -11,6 +11,7 @@
     <string name="connect_first">Connect the glasses first</string>
     <string name="bluetooth_off">Bluetooth is off</string>
     <string name="connection_channel_name">Connection</string>
+    <string name="quit">Quit</string>
     <string name="connection_key_refused">Key refused</string>
     <string name="mood_absent">No glasses yet</string>
     <string name="mood_far">Out of reach</string>

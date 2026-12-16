@@ -14,6 +14,7 @@
     <string name="connect_first">请先连接眼镜</string>
     <string name="bluetooth_off">Bluetooth 已关闭</string>
     <string name="connection_channel_name">连接</string>
+    <string name="quit">退出</string>
     <string name="connection_key_refused">密钥被拒绝</string>
     <string name="mood_absent">尚未佩戴眼镜</string>
     <string name="mood_far">超出范围</string>
