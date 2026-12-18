@@ -152,10 +152,7 @@ class WebApps @Inject constructor(
         }
     }
 
-    /**
-     * Get cookies: the answer carries the request and no cookies. Visor has no WebView, so there is no jar to read,
-     * and the empty answer is the honest one rather than whatever another app's session happens to hold.
-     */
+    /** Get cookies: none. The phone's jar is no web app's business, whatever address it names. */
     private fun cookies(f: Wire.Fields): ByteArray =
         Wire.fieldBytes(1, f.bytes(1)) + Wire.fieldString(2, f.bytes(2).decodeToString())
 

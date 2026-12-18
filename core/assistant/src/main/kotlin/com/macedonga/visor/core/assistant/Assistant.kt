@@ -1,7 +1,9 @@
 package com.macedonga.visor.core.assistant
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.res.Resources
+import android.os.Build
 import android.view.textclassifier.TextClassificationManager
 import android.view.textclassifier.TextLanguage
 import com.macedonga.visor.core.assistant.mcp.ToolAction
@@ -278,8 +280,9 @@ class Assistant(
                         else -> {
                             if (isWakeWordOnly(text.trim())) return@launch
                             if (interaction !in l.partnerTurns) {
-                                withTimeoutOrNull(MIC_END_WAIT_MS) { ended.await() }
-                                delay(QUESTION_GRACE_MS)
+                                // Glasses that leave every question to the server keep the microphone open (#170): no transcript of theirs is coming.
+                                if (withTimeoutOrNull(MIC_END_WAIT_MS) { ended.await() } != null) delay(QUESTION_GRACE_MS)
+                                else say("The glasses kept their microphone open: answering without waiting for it")
                             }
                             if (link !== l || interaction in l.closed || !l.claimed.add(interaction)) return@launch
                             l.fresh.add(interaction)
@@ -387,9 +390,20 @@ class Assistant(
             try {
                 // The question's other segments come within this grace; they are joined into it.
                 delay(PARTNER_JOIN_MS)
+                // The first piece of the first turn can be the wake word heard as a word of the wearer's language
+                // ("хайнета", "примета"): a lone word waits longer for the rest, and is left out once the rest comes.
+                val lone = interaction == session.initialInteraction && words.trim().split(Regex("\\s+")).size == 1
+                if (lone) {
+                    var waited = 0L
+                    while (waited < LONE_WORD_WAIT_MS && synchronized(session) { held.size == 1 } && !session.microphoneEnded) {
+                        delay(LONE_WORD_POLL_MS)
+                        waited += LONE_WORD_POLL_MS
+                    }
+                }
                 val (question, speechEnd) = synchronized(session) {
                     session.joining = null
-                    held.joinToString(" ") to session.lastSpeechEnd.coerceAtLeast(endMs)
+                    val parts = if (lone && held.size > 1) held.drop(1) else held
+                    parts.joinToString(" ") to session.lastSpeechEnd.coerceAtLeast(endMs)
                 }
                 val audio = if (wantAudio()) turnEars.wav(startMs, speechEnd) else null
                 if (!awaitPartnerWake(l, interaction)) return@launch
@@ -1507,7 +1521,7 @@ class Assistant(
                     audio = audio, fallbackQuestion = fallbackTranscript, byPhrase = byPhrase)
             }
         } catch (error: Exception) {
-            problem = error.why()
+            problem = error.why() + lanHint(error)
             Reply(fallback(spoken(l)))
         }
         val text = reply.text
@@ -1585,7 +1599,7 @@ class Assistant(
         val reply = try {
             brain.answer(initialQuestion, spoken(l), pastOf(sub), image, liveAiNote(), audio = audio, fallbackQuestion = question)
         } catch (error: Exception) {
-            problem = error.why()
+            problem = error.why() + lanHint(error)
             Reply(fallback(spoken(l)))
         }
         val text = reply.text
@@ -1870,6 +1884,13 @@ class Assistant(
         if (runCatching { audioDir.mkdirs(); file.writeBytes(wav) }.isSuccess) update(turn) { it.copy(audio = file.path) }
     }
 
+    /** Why a home-network model can't be reached on Android 17 without the local network permission (#184), or "". */
+    private fun lanHint(error: Throwable): String {
+        if (Build.VERSION.SDK_INT < 37 || context.checkSelfPermission(LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED) return ""
+        val words = generateSequence(error) { it.cause }.joinToString(" ") { it.message.orEmpty() }
+        return if (HOME_ADDRESS.containsMatchIn(words)) ". Visor may not use the local network: allow it in Settings > Meta AI" else ""
+    }
+
     /**
      * The photo for a visual question: inline in the request, or the file the glasses send over
      * airship. If they did not take one, ask with RemoteImageCaptureRequest (73); they answer 74
@@ -1915,7 +1936,7 @@ class Assistant(
                 // The flag may block the photo, but it is no proof: say so on the line that reports the miss, not only
                 // in the code.
                 val mayBlock = if (killswitch == "true") {
-                    ". MMAI_ONFRAME_KILLSWITCH is true, which may block assistant photos"
+                    ". MMAI_ONFRAME_KILLSWITCH is true, which may block assistant photos: assistant_on_sn.mmai_onframe_killswitch in Settings > Advanced > Feature flags"
                 } else {
                     ""
                 }
@@ -2229,7 +2250,7 @@ class Assistant(
             }
             diary.update(id) { it.copy(answer = reply.text, problem = "", remembered = reply.remembered, actions = reply.actions, modelMs = System.currentTimeMillis() - started) }
         } catch (error: Exception) {
-            val why = if (error is TimeoutCancellationException) "no answer in ${PHONE_BUDGET_MS / 1000} s" else error.why()
+            val why = if (error is TimeoutCancellationException) "no answer in ${PHONE_BUDGET_MS / 1000} s" else error.why() + lanHint(error)
             say("The model did not answer in the app: $why")
             diary.update(id) { it.copy(problem = why, modelMs = System.currentTimeMillis() - started) }
         }
@@ -2334,7 +2355,8 @@ class Assistant(
         const val OWN_RECOGNITION_GRACE_MS = 1_200L
         // From the glasses' question to the phone's own words for it, in a language the glasses do not hear.
         const val HEARD_WAIT_MS = 8_000L
-        const val MIC_END_WAIT_MS = 10_000L
+        // Glasses that never close their microphone time out on a longer wait (#170).
+        const val MIC_END_WAIT_MS = 4_000L
         const val SESSION_USE_CASE = 7L
         const val LIVE_AI_USE_CASE = 3L
         const val REMOTE_SUCCESS = 12L
@@ -2351,17 +2373,20 @@ class Assistant(
         const val UNCLAIMED_AUDIO_MS = 900L
         // How long a 3p turn waits for the rest of its question before it is answered.
         const val PARTNER_JOIN_MS = 1_500L
+        // How much longer a 3p question that is so far one word (often the wake word misheard) waits for the rest.
+        const val LONE_WORD_WAIT_MS = 6_000L
+        const val LONE_WORD_POLL_MS = 200L
         // ev57 field 11, invocationMethod: 1 for the wake word, 3 for the reply to an answer that asked something, 5 for
         // a question after any other answer.
         val FOLLOW_UP_INVOCATIONS = setOf(3L, 5L)
         const val FRESH_WINDOW_MS = 2 * 60_000L
         val WAKE_WORD_ONLY = Regex(
-            "^((hey|hi|ehi|ei|ok|okay)?[ ,]*(meta|mata|metta|matta|meda)|(хей|хэй|хай|эй)([ ,]+(мета|мэта|метта|мэтта|это|вета))?|мета|мэта|метта|мэтта|вета|всем[ ,]+это)[.!?]*$",
+            "^((hey|hej|hi|ehi|ei|ok|okay)?[ ,]*(meta|mata|metta|matta|meda)|(хей|хэй|хай|эй)([ ,]+(мета|мэта|метта|мэтта|это|вета))?|мета|мэта|метта|мэтта|вета|всем[ ,]+это)[.!?]*$",
             RegexOption.IGNORE_CASE,
         )
         // A wake phrase at the start of a question, with the punctuation after it.
         val WAKE_WORD_START = Regex(
-            "^((hey|hi|ehi|ei|ok|okay)?[ ,]*(meta|mata|metta|matta|meda)|(хей|хэй|хай|эй)([ ,]+(мета|мэта|метта|мэтта|это|вета))?|мета|мэта|метта|мэтта|вета|всем[ ,]+это)[ ,.!?]+",
+            "^((hey|hej|hi|ehi|ei|ok|okay)?[ ,]*(meta|mata|metta|matta|meda)|(хей|хэй|хай|эй)([ ,]+(мета|мэта|метта|мэтта|это|вета))?|мета|мэта|метта|мэтта|вета|всем[ ,]+это)[ ,.!?]+",
             RegexOption.IGNORE_CASE,
         )
         const val MIN_MODEL_MS = 6_000L
@@ -2424,6 +2449,11 @@ private fun hex(b: ByteArray): String = b.toHexString(0, minOf(24, b.size))
 private fun present(s: String) = if (s.isEmpty()) "empty" else "present"
 
 private fun Throwable.why() = message ?: this::class.simpleName.orEmpty()
+
+// The private IPv4 address a connect error names as the server ("to host/192.168.1.2"). Not the phone's own address
+// after "from", which is private on any home Wi-Fi.
+private val HOME_ADDRESS = Regex("to \\S*/(10|192\\.168|172\\.(1[6-9]|2\\d|3[01])|169\\.254)\\.\\d+\\.\\d+")
+private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
 
 /** A Thrift struct in one line: scalars and short strings shown, structs by their field ids. */
 internal fun describe(body: ByteArray): String {

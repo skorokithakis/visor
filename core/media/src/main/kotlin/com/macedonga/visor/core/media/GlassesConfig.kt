@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -86,21 +87,12 @@ class GlassesConfig(
     private var counts = IntArray(4)
     private var sessionId = ""
     private var waiting: CompletableDeferred<Boolean>? = null
-    // This reader's token for the one report request it may have outstanding at a time.
-    private val reporter = Any()
-    // A correction changed the tables behind this cache; nothing may be written from it until a fresh read.
-    @Volatile
-    private var stale = false
-    // When the mark was written, so only a report made after it can clear it.
-    @Volatile
-    private var staleSince = 0L
     private var reading: Deferred<Boolean>? = null
     private var boot: String? = null
-    // The same lock a correction holds around its last checks and its transfer, so the two never interleave.
-    private val writes = ConfigWrites.lock
+    private val writes = Mutex()
 
     init {
-        media.bugReportReader = { file, verified -> take(file, verified, null) }
+        media.bugReportReader = { take(it) }
         scope.launch {
             connection.errors.collect { e ->
                 if (e.serviceId != BUG_REPORTER || e.errorId != NOT_SERVED) return@collect
@@ -162,65 +154,13 @@ class GlassesConfig(
             return@async false
         }
         val done = CompletableDeferred<Boolean>().also { waiting = it }
-        val requestedAt = System.currentTimeMillis()
         _state.update { it.copy(busy = ConfigBusy.READING, note = null) }
-        // One request at a time: a report asked for by hand is not read here, and its answer is not this read's.
-        val asked = media.requestBugReport(
-            owner = reporter,
-            mode = LITE_REPORT,
-            onReport = { zip, verified -> take(zip, verified, requestedAt) },
-            onRefused = { waiting?.complete(false) },
-        )
-        if (!asked) {
-            waiting = null
-            _state.update { it.copy(busy = null, note = ConfigNote(ConfigNote.Kind.NOT_READ)) }
-            return@async false
-        }
+        media.requestBugReport(LITE_REPORT)
         val got = withTimeoutOrNull(READ_TIMEOUT_MS) { done.await() } == true
-        if (!got) media.cancelReport(reporter)
         waiting = null
         _state.update { it.copy(busy = null, note = if (got) it.note else ConfigNote(ConfigNote.Kind.NOT_READ)) }
         got
     }.also { reading = it }
-
-    /**
-     * Marks this cache as out of date after a correction changed the glasses' tables, on disk too, so a write from
-     * it is refused and no lost-values resend happens until an ordinary report is read again.
-     */
-    fun markStale() {
-        val at = System.currentTimeMillis()
-        staleSince = at
-        stale = true
-        File(dir, STALE).writeText(at.toString())
-    }
-
-    /**
-     * The correction's own whole report has just shown the glasses with the switch already off: retire the stale
-     * mark and the cache it guarded. The values and the schema go, so nothing here can write or resend the
-     * pre-correction tables; an ordinary read later fills the cache again through the usual policy. The baseline
-     * stays, because it is the wearer's only way back to the values from before Visor's first write. Call under the
-     * write lock.
-     */
-    fun retireStale() {
-        if (!stale) return
-        // The writable cache first, each deletion verified, and the mark last: a mark gone over a cache that is still
-        // there would let an old table out. A failure here leaves the mark in place and fails the check.
-        if (!StaleRetirement.retire(dir, listOf(VALUES, REPORTED, MAP, NAMES), STALE)) {
-            error("the glasses' cached configuration could not be retired; the correction's mark stays")
-        }
-        stale = false
-        staleSince = 0L
-        schemaHash = ""
-        counts = IntArray(4)
-        sessionId = ""
-        _state.value = ConfigState()
-    }
-
-    /** The stale mark's time, or null when the cache is not marked; for a check that may retire it later. */
-    fun staleMark(): Long? = if (stale) staleSince else null
-
-    /** The folder this pair's cache and its mark live in: a pair switch moves it, which a retirement must notice. */
-    fun cacheFolder(): String = dir.absolutePath
 
     /** Write [changes] (param name to value) over the glasses' current values. */
     fun apply(changes: Map<String, Any>) {
@@ -243,9 +183,6 @@ class GlassesConfig(
         // A read on its way finishes first: the table goes over what it brings.
         reading?.takeIf { it.isActive }?.await()
         return writes.withLock {
-            // Inside the lock and after the wait, so a correction that marked the cache stale while this write was
-            // queued still stops it: a write from the old tables could put them back.
-            if (stale) return@withLock "the glasses' configuration changed since the last read; read it again"
             val s = state.value
             if (s.params.isEmpty()) return@withLock "the glasses' configuration has not been read yet"
             val values = s.values + changes
@@ -269,60 +206,43 @@ class GlassesConfig(
         }
     }
 
-    /** One report's parts, read once so the decision below is made on what will be written, not a second read. */
-    private class Part(val map: ByteArray, val names: ByteArray, val values: ByteArray?, val session: ByteArray?, val timestamp: String?, val boot: String?)
-
-    /**
-     * A bug report zip from the glasses: keep its MobileConfig part. While a correction has the cache marked stale,
-     * only a whole, verified answer to an ordinary read requested after the mark replaces it; anything else leaves
-     * the mark and changes nothing, so no write or lost-values resend can put the old tables back.
-     */
-    private fun take(zip: File, verified: Boolean, requestedAt: Long?) {
+    /** A bug report zip from the glasses: keep its MobileConfig part. */
+    private fun take(zip: File) {
         var found = false
         try {
-            val part = ZipFile(zip).use { z ->
+            val lost = ZipFile(zip).use { z ->
                 fun bytes(path: String) = z.getEntry(path)?.let { e -> z.getInputStream(e).use { it.readBytes() } }
-                Part(
-                    map = bytes("mobileconfig/maps/current/merged_params_map_v4_u0.txt") ?: return,
-                    names = bytes("mobileconfig/maps/current/merged_params_names_v4_u0.txt") ?: return,
-                    values = bytes("mobileconfig/current_mc_values.json"),
-                    session = bytes("mobileconfig/session_info.json"),
-                    timestamp = bytes("mobileconfig/current_timestamp.txt")?.let { String(it).trim() },
-                    boot = bytes("settingsservice/boot_session_id")?.let { String(it).trim() },
-                )
+                // Newer firmware (AirShield 16) keeps the schema flat, in the same format (#178).
+                val merged = bytes("mobileconfig/maps/current/merged_params_map_v4_u0.txt")?.let { m ->
+                    bytes("mobileconfig/maps/current/merged_params_names_v4_u0.txt")?.let { m to it }
+                }
+                val (map, names) = merged ?: bytes("mobileconfig/params_map_v4_u0.txt")?.let { m ->
+                    bytes("mobileconfig/params_names_v4_u0.txt")?.let { m to it }
+                } ?: return
+                val values = bytes("mobileconfig/current_mc_values.json")
+                values?.let {
+                    File(dir, VALUES).writeBytes(it)
+                    File(dir, REPORTED).writeBytes(it)
+                }
+                File(dir, MAP).writeBytes(map)
+                File(dir, NAMES).writeBytes(names)
+                bytes("mobileconfig/session_info.json")?.let { File(dir, SESSION).writeBytes(it) }
+                bytes("mobileconfig/current_timestamp.txt")?.let { File(dir, TIMESTAMP).writeText(String(it).trim()) }
+                boot = bytes("settingsservice/boot_session_id")?.let { String(it).trim() } ?: boot
+                values == null
             }
-            val lost = part.values == null
-            val clear = StaleMark.clears(stale, verified, lost, CameraCorrection.madeAt(zip), requestedAt, staleSince, System.currentTimeMillis())
-            if (stale && !clear) return
-            part.values?.let {
-                File(dir, VALUES).writeBytes(it)
-                File(dir, REPORTED).writeBytes(it)
-            }
-            File(dir, MAP).writeBytes(part.map)
-            File(dir, NAMES).writeBytes(part.names)
-            part.session?.let { File(dir, SESSION).writeBytes(it) }
-            part.timestamp?.let { File(dir, TIMESTAMP).writeText(it) }
-            part.boot?.let { boot = it }
             load()
-            if (clear) {
-                File(dir, STALE).delete()
-                stale = false
-                staleSince = 0L
-            }
             _state.update { it.copy(readAt = System.currentTimeMillis(), boot = boot) }
             found = true
             // A reset leaves the glasses on built-in defaults, without what Meta's servers had set (dynamic photos among
-            // it); the last values Visor saw go back, unless a correction left this cache stale.
-            if (lost && !stale && state.value.values.isNotEmpty()) scope.launch { write(emptyMap(), ConfigNote.Kind.RESENT) }
+            // it); the last values Visor saw go back.
+            if (lost && state.value.values.isNotEmpty()) scope.launch { write(emptyMap(), ConfigNote.Kind.RESENT) }
         } finally {
             waiting?.complete(found)
         }
     }
 
     private fun load() {
-        val mark = File(dir, STALE).takeIf { it.isFile }
-        staleSince = mark?.readText()?.trim()?.toLongOrNull() ?: 0L
-        stale = mark != null
         val map = File(dir, MAP).takeIf { it.isFile } ?: return
         val params = parseMap(map.readBytes(), File(dir, NAMES).readText())
         sessionId = File(dir, SESSION).takeIf { it.isFile }?.let { JSONObject(it.readText()).optString("session_id") }.orEmpty()
@@ -441,7 +361,6 @@ class GlassesConfig(
     private companion object {
         const val NAMESPACE = "mobileconfig"
         const val VALUES = "values.json"
-        const val STALE = "stale"
         const val BASELINE = "baseline.json"
         const val MAP = "params_map.bin"
         const val NAMES = "params_names.json"
