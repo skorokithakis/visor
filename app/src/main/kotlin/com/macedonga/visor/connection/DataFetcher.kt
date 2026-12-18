@@ -41,13 +41,15 @@ import org.json.JSONObject
  * web one: `target_url`, with `headers` (base64 JSON) inside it, and `bytes_to_skip`. `sgmessaging://` is message
  * media: `whatsapp` with `encrypted=true` is the encrypted file on a whatsapp.net host, which the Display decrypts;
  * `phone` is a content URI of the phone's own messages. Messenger's, Instagram's and plain WhatsApp media need those
- * apps' own logins and are refused, as are other schemes.
+ * apps' own logins and are refused, as are other schemes. With [InternetSharing] off, every http(s) target is refused
+ * too, the ones `instagram://` and WhatsApp media wrap included; a message file of the phone's own still goes.
  */
 @Singleton
 class DataFetcher @Inject constructor(
     @ApplicationContext private val context: Context,
     private val log: EventLog,
     private val requests: RequestLog,
+    private val sharing: InternetSharing,
 ) : Responder {
     private val scope = responderScope(log, "Fetch")
     private val running = ConcurrentHashMap<Int, Job>()
@@ -111,6 +113,8 @@ class DataFetcher @Inject constructor(
             }
             else -> return refuse("not served: $scheme links", code = UNKNOWN_TYPE)
         }
+        // Every target above is an http(s) one; a phone file was served and returned before this.
+        if (!sharing.enabled.value) return refuse("the phone's internet is off for the glasses")
         if (target.url != q.url) requests.rename(id, target.url)
         val chunk = (if (q.chunkSize > 0) q.chunkSize else DEFAULT_CHUNK).coerceAtMost(MAX_CHUNK)
         val c = runCatching { open(target) }.getOrElse {
