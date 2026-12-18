@@ -23,8 +23,6 @@ class ServiceData(
     val serviceId: Int,
     val messageType: Int,
     val payload: ByteArray,
-    /** The session it arrived on, so an answer can be tied to the request that was asked there. */
-    val on: DataXConnection? = null,
 ) : SessionEvent {
 
     override fun toString(): String =
