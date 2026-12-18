@@ -1199,7 +1199,7 @@
     <string name="phone_steady">Chống rung bằng điện thoại</string>
     <string name="keep_on_glasses">Giữ ảnh và video trên kính</string>
     <string name="confirm_on_display">Xác nhận cuộc gọi và tin nhắn trên Display</string>
-    <string name="confirm_on_display_sub">Trước khi trợ lý gọi hoặc nhắn tin cho ai đó, Display hiện người nhận và nội dung, kèm nút để tiếp tục hoặc hủy. Chỉ dành cho kính có Display.</string>
+    <string name="confirm_on_display_sub">Trước khi trợ lý nhắn tin cho ai đó hoặc gọi một số điện thoại, Display hiện người nhận và nội dung, kèm nút để tiếp tục hoặc hủy. Chỉ dành cho kính có Display. Cuộc gọi đến liên hệ không có trong danh sách bên dưới luôn cần xác nhận.</string>
     <string name="confirm_call_title">Gọi cho %1$s?</string>
     <string name="confirm_text_title">Nhắn tin cho %1$s?</string>
     <string name="confirm_call">Gọi</string>

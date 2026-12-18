@@ -1218,7 +1218,7 @@
     <string name="phone_steady">휴대전화 흔들림 보정</string>
     <string name="keep_on_glasses">안경에 사진 및 동영상 유지</string>
     <string name="confirm_on_display">디스플레이에서 전화 및 문자 확인</string>
-    <string name="confirm_on_display_sub">어시스턴트가 전화나 문자를 보내기 전에 디스플레이에 대상과 내용을 표시하고 진행 또는 취소 버튼을 보여줍니다. 디스플레이 안경 전용입니다.</string>
+    <string name="confirm_on_display_sub">어시스턴트가 문자를 보내거나 번호로 전화하기 전에 디스플레이에 대상과 내용을 표시하고 진행 또는 취소 버튼을 보여줍니다. 디스플레이 안경 전용입니다. 아래 목록에 없는 연락처로 거는 전화는 항상 확인을 요청합니다.</string>
     <string name="confirm_call_title">%1$s에게 전화할까요?</string>
     <string name="confirm_text_title">%1$s에게 문자를 보낼까요?</string>
     <string name="confirm_call">전화 걸기</string>
