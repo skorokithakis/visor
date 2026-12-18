@@ -51,7 +51,7 @@ class GlassesTile : TileService() {
             // The tap lets the service start from the background; if the system says no all the same, the app starts it.
             else -> {
                 outside.retrying()
-                runCatching { GlassesService.reconnect(this) }.onFailure { open(null) }
+                runCatching { GlassesService.reconnectByUser(this) }.onFailure { open(null) }
             }
         }
     }

@@ -10,6 +10,7 @@
     <string name="connect_first">Collega prima gli occhiali</string>
     <string name="bluetooth_off">Il Bluetooth è spento</string>
     <string name="connection_channel_name">Connessione</string>
+    <string name="quit">Esci</string>
     <string name="connection_key_refused">Chiave rifiutata</string>
     <string name="mood_absent">Nessun occhiale configurato</string>
     <string name="mood_far">Fuori portata</string>

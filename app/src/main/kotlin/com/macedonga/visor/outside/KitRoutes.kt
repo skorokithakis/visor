@@ -356,6 +356,7 @@ class KitRoutes @Inject constructor(
 
     /** Makes [serial] the active pair, as the person's pick on the home does, and answers once Visor has switched. */
     private suspend fun select(serial: String): GlassesPair {
+        if (GlassesService.stoppedByUser(context)) throw KitException(ErrorCode.NOT_CONNECTED, "The glasses are not connected.")
         readPairs()
         if (pairs.all.value.none { it.serial == serial && !it.demo }) {
             throw KitException(ErrorCode.INVALID_PARAMS, "Visor has no pair $serial set up.", reason = "not_found")

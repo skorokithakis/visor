@@ -10,6 +10,7 @@
     <string name="connect_first">Сначала подключите очки</string>
     <string name="bluetooth_off">Bluetooth выключен</string>
     <string name="connection_channel_name">Подключение</string>
+    <string name="quit">Выйти</string>
     <string name="connection_key_refused">Ключ отклонён</string>
     <string name="mood_absent">Очков пока нет</string>
     <string name="mood_far">Вне зоны доступа</string>

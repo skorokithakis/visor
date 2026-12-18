@@ -320,11 +320,12 @@ fun HomeScreen(
         onPauseOrDispose { job?.cancel() }
     }
     // Reach the glasses as soon as there are glasses to reach.
-    LaunchedEffect(allowed, paired, running) {
-        if (allowed && paired == true && !running && !GlassesService.stoppedByUser) GlassesService.start(context)
+    val stoppedByUser = GlassesService.stoppedByUser(context)
+    LaunchedEffect(allowed, paired, running, stoppedByUser) {
+        if (allowed && paired == true && !running && !stoppedByUser) GlassesService.start(context)
     }
     // Disconnected by hand: the pill offers Connect.
-    val disconnected = allowed && paired == true && !running && GlassesService.stoppedByUser
+    val disconnected = allowed && paired == true && !running && stoppedByUser
 
     val fresh by model.media.fresh.collectAsStateWithLifecycle()
     val imp by model.importView.collectAsStateWithLifecycle()
