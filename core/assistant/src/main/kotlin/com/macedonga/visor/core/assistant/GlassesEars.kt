@@ -208,7 +208,7 @@ class GlassesEars(
             onProblem("online speech recognition is off in Privacy; asking the phone to download the on-device speech model for $tag")
             main.post {
                 SpeechModels.prepare(context, locale, onProblem)
-                if (keepAudio) stopRecognizing() else close()
+                giveUp()
             }
             return
         }
@@ -350,7 +350,7 @@ class GlassesEars(
                     onProblem("online speech recognition is off in Privacy; asking the phone to download the on-device speech model for $tag")
                     main.post {
                         SpeechModels.prepare(context, locale, onProblem)
-                        if (keepAudio) stopRecognizing() else close()
+                        giveUp()
                     }
                     return
                 }
