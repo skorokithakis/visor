@@ -313,8 +313,12 @@ class Assistant(
         }
         // With direct audio on, a question neither the glasses nor the phone's recogniser transcribed still has its audio.
         if (wantAudio()) scope.launch {
-            ended.await()
-            delay(QUESTION_GRACE_MS)
+            // Glasses that keep the microphone open (#196): the audio goes once the speech has ended a while, or at a cap.
+            val closed = withTimeoutOrNull(MIC_OPEN_CAP_MS) {
+                while (!ended.isCompleted && (turnEars.quietMs() ?: 0L) < MIC_END_WAIT_MS) delay(QUIET_POLL_MS)
+                ended.isCompleted
+            }
+            if (closed == true) delay(QUESTION_GRACE_MS)
             val interaction = l.partnerInteraction(micInteraction)
             if (link !== l || interaction in l.closed || interaction in l.partnerTurns || interaction in l.claimed) return@launch
             val audio = turnEars.wav(minMs = UNCLAIMED_AUDIO_MS) ?: return@launch
@@ -1634,7 +1638,13 @@ class Assistant(
         }
         val toolset = brain.liveTools(locale, note, hasCamera = hasCamera, capturePhoto = capturePhoto)
         val session = LiveModelSession(scope, c, locale, toolset, LiveAudioPlayout(), frameGrabber, onSessionFailed = { onFailed() })
-        session.start()
+        // Nothing holds a session whose start failed or was cancelled, so it must close here or Gemini keeps resuming it.
+        try {
+            session.start()
+        } catch (e: Throwable) {
+            session.close()
+            throw e
+        }
         return session
     }
 
@@ -2360,6 +2370,9 @@ class Assistant(
         const val HEARD_WAIT_MS = 8_000L
         // Glasses that never close their microphone time out on a longer wait (#170).
         const val MIC_END_WAIT_MS = 4_000L
+        // The longest direct audio question while the glasses keep the microphone open.
+        const val MIC_OPEN_CAP_MS = 12_000L
+        const val QUIET_POLL_MS = 250L
         const val SESSION_USE_CASE = 7L
         const val LIVE_AI_USE_CASE = 3L
         const val REMOTE_SUCCESS = 12L
